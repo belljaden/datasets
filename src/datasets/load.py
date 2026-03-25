@@ -1921,6 +1921,7 @@ def load_dataset(
     num_proc: Optional[int] = None,
     storage_options: Optional[Dict] = None,
     trust_remote_code: bool = None,
+    decoded_cache_max_size: Optional[int] = None,
     **config_kwargs,
 ) -> Union[DatasetDict, Dataset, IterableDatasetDict, IterableDataset]:
     """Load a dataset from the Hugging Face Hub, or a local dataset.
@@ -2042,6 +2043,11 @@ def load_dataset(
 
             </Changed>
 
+        decoded_cache_max_size (`int`, *optional*, defaults to `None`):
+            Maximum number of decoded rows to keep in an LRU cache. This is useful when working with
+            large multimedia datasets (images, video) to prevent memory overflow by limiting how many
+            decoded rows are kept in memory. If `None`, falls back to the
+            `HF_DATASETS_DECODED_CACHE_MAX_SIZE` environment variable. Set to `0` to disable.
         **config_kwargs (additional keyword arguments):
             Keyword arguments to be passed to the `BuilderConfig`
             and used in the [`DatasetBuilder`].
@@ -2163,6 +2169,16 @@ def load_dataset(
     ds = builder_instance.as_dataset(split=split, verification_mode=verification_mode, in_memory=keep_in_memory)
     if save_infos:
         builder_instance._save_infos()
+
+    # Configure decoded data cache for memory-constrained access
+    if decoded_cache_max_size is None:
+        decoded_cache_max_size = config.DECODED_CACHE_MAX_SIZE
+    if decoded_cache_max_size and decoded_cache_max_size > 0 and not streaming:
+        if isinstance(ds, DatasetDict):
+            for split_name in ds:
+                ds[split_name].set_decoded_cache(decoded_cache_max_size)
+        elif isinstance(ds, Dataset):
+            ds.set_decoded_cache(decoded_cache_max_size)
 
     return ds
 

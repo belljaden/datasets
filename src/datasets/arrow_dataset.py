@@ -652,6 +652,7 @@ class Dataset(DatasetInfoMixin, IndexableMixin, TensorflowDatasetMixin):
         self._format_columns: Optional[list] = None
         self._output_all_columns: bool = False
         self._fingerprint: str = fingerprint
+        self._decoded_cache = None
 
         # Read metadata
 
@@ -2548,6 +2549,8 @@ class Dataset(DatasetInfoMixin, IndexableMixin, TensorflowDatasetMixin):
         self._format_kwargs = format_kwargs
         self._format_columns = columns
         self._output_all_columns = output_all_columns
+        if self._decoded_cache is not None:
+            self._decoded_cache.clear()
         logger.debug(
             "Set __getitem__(key) output type to %s for %s columns "
             " (when key is int or slice) and %s output other (un-formatted) columns.",
@@ -2584,6 +2587,59 @@ class Dataset(DatasetInfoMixin, IndexableMixin, TensorflowDatasetMixin):
         ```
         """
         self.set_format()
+
+    def set_decoded_cache(self, max_size: int = 0) -> None:
+        """Enable an LRU cache for decoded feature data (e.g., images, video).
+
+        When working with large multimedia datasets, decoded features (PIL images,
+        numpy arrays, video frames) can quickly exhaust available RAM. This cache
+        limits the number of decoded rows kept in memory by evicting the least
+        recently used entries when the limit is reached.
+
+        Args:
+            max_size (`int`, defaults to `0`):
+                Maximum number of decoded rows to keep in the cache.
+                Set to `0` to disable the cache (default).
+
+        Example:
+
+        ```py
+        >>> from datasets import load_dataset
+        >>> ds = load_dataset("lerobot/aloha_sim", split="train")
+        >>> ds.set_decoded_cache(max_size=1000)
+        ```
+        """
+        if max_size > 0:
+            from .decoded_cache import DecodedRowCache
+
+            self._decoded_cache = DecodedRowCache(max_size)
+        else:
+            self._decoded_cache = None
+
+    def with_decoded_cache(self, max_size: int = 0) -> "Dataset":
+        """Return a new [`Dataset`] with a decoded data LRU cache configured.
+
+        This is the non-mutating variant of [`~datasets.Dataset.set_decoded_cache`].
+
+        Args:
+            max_size (`int`, defaults to `0`):
+                Maximum number of decoded rows to keep in the cache.
+                Set to `0` to disable the cache (default).
+
+        Returns:
+            [`Dataset`]
+
+        Example:
+
+        ```py
+        >>> from datasets import load_dataset
+        >>> ds = load_dataset("lerobot/aloha_sim", split="train")
+        >>> ds = ds.with_decoded_cache(max_size=1000)
+        ```
+        """
+        dataset = copy.deepcopy(self)
+        dataset.set_decoded_cache(max_size)
+        return dataset
 
     def set_transform(
         self,
@@ -2753,6 +2809,13 @@ class Dataset(DatasetInfoMixin, IndexableMixin, TensorflowDatasetMixin):
         """
         if isinstance(key, bool):
             raise TypeError("dataset index must be int, str, slice or collection of int, not bool")
+
+        # Check decoded cache for single integer access with default format
+        if self._decoded_cache is not None and isinstance(key, int) and not kwargs:
+            cached = self._decoded_cache.get(key)
+            if cached is not None:
+                return cached
+
         format_type = kwargs["format_type"] if "format_type" in kwargs else self._format_type
         format_columns = kwargs["format_columns"] if "format_columns" in kwargs else self._format_columns
         output_all_columns = (
@@ -2765,6 +2828,11 @@ class Dataset(DatasetInfoMixin, IndexableMixin, TensorflowDatasetMixin):
         formatted_output = format_table(
             pa_subtable, key, formatter=formatter, format_columns=format_columns, output_all_columns=output_all_columns
         )
+
+        # Store in decoded cache for single integer access with default format
+        if self._decoded_cache is not None and isinstance(key, int) and not kwargs:
+            self._decoded_cache.put(key, formatted_output)
+
         return formatted_output
 
     @overload
@@ -2781,6 +2849,9 @@ class Dataset(DatasetInfoMixin, IndexableMixin, TensorflowDatasetMixin):
 
     def __getitems__(self, keys: List) -> List:
         """Can be used to get a batch using a list of integers indices."""
+        if self._decoded_cache is not None:
+            # Per-row access to benefit from the decoded data cache
+            return [self._getitem(k) for k in keys]
         batch = self.__getitem__(keys)
         n_examples = len(batch[next(iter(batch))])
         return [{col: array[i] for col, array in batch.items()} for i in range(n_examples)]

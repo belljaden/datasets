@@ -16,6 +16,7 @@ __version__ = "3.2.0"
 
 from .arrow_dataset import Dataset
 from .arrow_reader import ReadInstruction
+from .decoded_cache import DecodedRowCache
 from .builder import ArrowBasedBuilder, BuilderConfig, DatasetBuilder, GeneratorBasedBuilder
 from .combine import concatenate_datasets, interleave_datasets
 from .dataset_dict import DatasetDict, IterableDatasetDict
